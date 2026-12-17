@@ -1,0 +1,215 @@
+name: APK bauen
+
+# Baut die YSKAR Wallet (nativ, Kotlin) und signiert sie mit dem Schluessel
+# aus den Secrets. Gedacht fuer den Fall, dass der Rechner mit der
+# Schluesseldatei gerade nicht zur Hand ist.
+#
+# DER SCHLUESSEL SELBST BLEIBT, WO ER IST. In GitHub liegt nur eine Kopie
+# als Secret; die Datei wandert nicht von Rechner zu Rechner.
+#
+#   von Hand (Actions -> APK bauen -> Run workflow)
+#       -> signierte APK als Artefakt am Lauf
+#   Tag v3.2.0
+#       -> zusaetzlich ein Release mit APK, Pruefsumme und Fingerabdruck
+#
+# Secrets (Settings -> Secrets and variables -> Actions):
+#   YSKAR_KEYSTORE_BASE64    die .jks als Base64-Text
+#   YSKAR_KEYSTORE_PASSWORD  Passwort des Keystores
+#   YSKAR_KEY_ALIAS          Alias des Schluessels
+#   YSKAR_KEY_PASSWORD       Passwort des Schluessels
+#
+# Fehlt eines davon, bricht der Lauf ab, statt etwas Unsigniertes oder mit
+# dem Debug-Schluessel Signiertes abzulegen.
+#
+# Dieselben Pruefungen wie werkzeug/freigabe.ps1: Unittests zuerst,
+# Ausrichten mit 16-KB-Seiten, danach signieren, Signatur pruefen, den
+# Android-Debug-Schluessel ablehnen, Pruefsumme und Fingerabdruck ausgeben.
+
+on:
+  workflow_dispatch:
+    inputs:
+      veroeffentlichen:
+        description: 'Als Release veroeffentlichen: die Version aus app/build.gradle.kts eintragen (z. B. 3.2.0). Leer = nur bauen.'
+        required: false
+        default: ''
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # AGP 9 verlangt mindestens JDK 17; 21 ist das, womit auch lokal
+      # gebaut wird (Adoptium 21 bzw. das jbr von Android Studio).
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # ------------------------------------------------------- Version
+      - name: Version
+        id: version
+        run: |
+          G=app/build.gradle.kts
+          NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' "$G" | head -1)
+          CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' "$G" | head -1)
+          [ -n "$NAME" ] && [ -n "$CODE" ] || { echo "::error title=Version::versionName oder versionCode nicht gefunden."; exit 1; }
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] && [ "${GITHUB_REF#refs/tags/v}" != "$NAME" ]; then
+            echo "::error title=Version::Tag ${GITHUB_REF#refs/tags/} passt nicht zu build.gradle.kts ($NAME)."
+            exit 1
+          fi
+          RELEASE=false
+          [[ "${GITHUB_REF}" == refs/tags/v* ]] && RELEASE=true
+          WUNSCH="${{ github.event.inputs.veroeffentlichen }}"
+          if [ -n "$WUNSCH" ]; then
+            if [ "$WUNSCH" != "$NAME" ]; then
+              echo "::error title=Veroeffentlichen::Eingegeben: $WUNSCH, im Projekt steht $NAME."
+              exit 1
+            fi
+            RELEASE=true
+          fi
+          echo "name=$NAME"       >> "$GITHUB_OUTPUT"
+          echo "code=$CODE"       >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Version $NAME (versionCode $CODE), Release: $RELEASE"
+
+      # Ohne Schluessel wird gar nicht erst gebaut: Eine unsignierte oder
+      # mit dem Debug-Schluessel signierte Datei soll hier nie entstehen.
+      - name: Schlüssel vorhanden?
+        env:
+          KS: ${{ secrets.YSKAR_KEYSTORE_BASE64 }}
+          PW: ${{ secrets.YSKAR_KEYSTORE_PASSWORD }}
+          AL: ${{ secrets.YSKAR_KEY_ALIAS }}
+          KP: ${{ secrets.YSKAR_KEY_PASSWORD }}
+        run: |
+          fehlt=""
+          [ -n "$KS" ] || fehlt="$fehlt YSKAR_KEYSTORE_BASE64"
+          [ -n "$PW" ] || fehlt="$fehlt YSKAR_KEYSTORE_PASSWORD"
+          [ -n "$AL" ] || fehlt="$fehlt YSKAR_KEY_ALIAS"
+          [ -n "$KP" ] || fehlt="$fehlt YSKAR_KEY_PASSWORD"
+          if [ -n "$fehlt" ]; then
+            echo "::error title=Secrets::Es fehlt:$fehlt -- siehe Kopf dieser Datei."
+            exit 1
+          fi
+          echo "Alle vier Secrets sind gesetzt."
+
+      - name: Android-SDK-Pakete
+        run: |
+          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          # compileSdk 37 (Minor 2) und die Build-Tools, die apksigner und
+          # zipalign mitbringen.
+          "$SDKM" --install "platforms;android-37" "build-tools;37.0.0" "platform-tools" > /dev/null 2>&1 \
+            || "$SDKM" --install "platforms;android-37" "build-tools;36.0.0" "platform-tools" > /dev/null
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+
+      # Wie lokal: Erst die Tests, dann der Bau. Schlagen sie fehl,
+      # entsteht keine Datei.
+      - name: Unittests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Release bauen
+        run: ./gradlew --no-daemon assembleRelease
+
+      # ------------------------------------------------------ Signieren
+      - name: Signieren und prüfen
+        id: apk
+        env:
+          YSKAR_KEYSTORE_PASSWORD: ${{ secrets.YSKAR_KEYSTORE_PASSWORD }}
+          YSKAR_KEY_PASSWORD: ${{ secrets.YSKAR_KEY_PASSWORD }}
+          ALIAS: ${{ secrets.YSKAR_KEY_ALIAS }}
+          NAME: ${{ steps.version.outputs.name }}
+        run: |
+          set -e
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          ROH=$(ls app/build/outputs/apk/release/*-unsigned.apk | head -1)
+          OUT="yskar-wallet-$NAME.apk"
+
+          # Der Keystore entsteht nur im Arbeitsspeicher des Laeufers und
+          # wird am Ende geloescht.
+          echo "${{ secrets.YSKAR_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/yskar.jks"
+
+          # 16-KB-Seiten, wie Android 15 und neuer es erwarten.
+          "$BT/zipalign" -f -P 16 4 "$ROH" ausgerichtet.apk
+
+          # Passwoerter ueber die Umgebung, nie als Argument: Argumente
+          # stehen in der Prozessliste.
+          "$BT/apksigner" sign \
+            --ks "$RUNNER_TEMP/yskar.jks" \
+            --ks-pass env:YSKAR_KEYSTORE_PASSWORD \
+            --key-pass env:YSKAR_KEY_PASSWORD \
+            --ks-key-alias "$ALIAS" \
+            --v4-signing-enabled false \
+            --out "$OUT" ausgerichtet.apk
+
+          shred -u "$RUNNER_TEMP/yskar.jks" 2>/dev/null || rm -f "$RUNNER_TEMP/yskar.jks"
+          rm -f ausgerichtet.apk
+
+          "$BT/apksigner" verify --print-certs --min-sdk-version 26 "$OUT" | tee zertifikat.txt
+
+          # Mit dem Debug-Schluessel wird nicht verteilt: Den hat jeder.
+          if grep -q 'Android Debug' zertifikat.txt; then
+            echo "::error title=Signatur::Das ist der Android-Debug-Schlüssel."
+            rm -f "$OUT"; exit 1
+          fi
+
+          FP=$(grep -m1 -oP 'certificate SHA-256 digest:\s*\K[0-9a-fA-F]{64}' zertifikat.txt | tr 'a-f' 'A-F' | sed 's/../&:/g;s/:$//')
+          SHA=$(sha256sum "$OUT" | cut -d' ' -f1)
+          echo "$SHA  $OUT" > "$OUT.sha256"
+          echo "datei=$OUT" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA"   >> "$GITHUB_OUTPUT"
+          echo "fp=$FP"     >> "$GITHUB_OUTPUT"
+          {
+            echo "## YSKAR Wallet $NAME (versionCode ${{ steps.version.outputs.code }})"
+            echo ""
+            echo "- Datei: \`$OUT\`"
+            echo "- SHA-256: \`$SHA\`"
+            echo "- Fingerabdruck: \`$FP\`"
+            echo ""
+            echo "**Fingerabdruck mit dem der vorigen Fassung vergleichen.** Weicht er ab, lässt sich die Datei nicht über die installierte App legen."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Mapping aufheben
+        run: |
+          M=app/build/outputs/mapping/release/mapping.txt
+          [ -f "$M" ] && cp "$M" "mapping-${{ steps.version.outputs.name }}.txt" || echo "kein mapping.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.datei }}
+          path: |
+            ${{ steps.apk.outputs.datei }}
+            ${{ steps.apk.outputs.datei }}.sha256
+            mapping-${{ steps.version.outputs.name }}.txt
+          retention-days: 30
+
+      - name: Release
+        if: steps.version.outputs.release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: YSKAR Wallet ${{ steps.version.outputs.name }}
+          tag_name: v${{ steps.version.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            **YSKAR Wallet ${{ steps.version.outputs.name }}**
+
+            ### Prüfen
+            - SHA-256 der APK: `${{ steps.apk.outputs.sha }}`
+            - Fingerabdruck des Zertifikats: `${{ steps.apk.outputs.fp }}`
+
+            Weicht der Fingerabdruck von dem der vorigen Fassung ab, die Datei nicht installieren.
+          files: |
+            ${{ steps.apk.outputs.datei }}
+            ${{ steps.apk.outputs.datei }}.sha256
