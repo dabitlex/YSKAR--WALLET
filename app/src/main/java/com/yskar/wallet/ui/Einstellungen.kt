@@ -47,6 +47,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import com.yskar.wallet.R
 import com.yskar.wallet.sprache.Sprache
 
@@ -105,8 +108,12 @@ fun EinstellungenScreen(
     onOtcScannen: () -> Unit = {},
     onOffeneTausche: () -> Unit = {},
     offeneTausche: Int = 0,
+    eigenerKnoten: String? = null,
+    onKnotenSetzen: (String, (String?) -> Unit) -> Unit = { _, _ -> },
+    onKnotenZuruecksetzen: () -> Unit = {},
 ) {
     val t = LocalTexte.current.einstellungen
+    var knotenwahl by remember { mutableStateOf(false) }
     var pinSchritt by remember { mutableStateOf<PinSchritt?>(null) }
     var loeschFrage by remember { mutableStateOf(false) }
     var sprachwahl by remember { mutableStateOf(false) }
@@ -122,6 +129,17 @@ fun EinstellungenScreen(
             onPinAendern = onPinAendern,
             onWoerterZeigen = onWoerterZeigen,
             onWoerterZeigenBio = onWoerterZeigenBio,
+            modifier = modifier,
+        )
+        return
+    }
+
+    if (knotenwahl) {
+        Knotenseite(
+            eigenerKnoten = eigenerKnoten,
+            onSetzen = onKnotenSetzen,
+            onZuruecksetzen = onKnotenZuruecksetzen,
+            onZurueck = { knotenwahl = false },
             modifier = modifier,
         )
         return
@@ -345,6 +363,14 @@ fun EinstellungenScreen(
                         symbol = R.drawable.ic_cube_fill,
                         titel = t.netz,
                         wert = "yskar-main-1",
+                    )
+                    Trennlinie()
+                    Pfeilzeile(
+                        symbol = R.drawable.ic_globe_bold,
+                        titel = LocalTexte.current.knoten.titel,
+                        hinweis = eigenerKnoten ?: LocalTexte.current.knoten.standard,
+                        onKlick = { knotenwahl = true },
+                        marke = "eigener_knoten",
                     )
                     Trennlinie()
                     Pfeilzeile(
@@ -640,6 +666,83 @@ private fun Sprachseite(
                 }
             }
             Fussnote(t.spracheHinweis)
+        }
+    }
+}
+
+// ------------------------------------------------------------ Eigener Knoten
+
+/**
+ * "Eigener Knoten": Adresse eingeben, pruefen lassen, speichern - oder
+ * zurueck zum Standard. Gespeichert wird nur, was die Pruefung besteht
+ * (`netz/Knotentest`); die Meldung steht direkt unter dem Feld.
+ */
+@Composable
+private fun Knotenseite(
+    eigenerKnoten: String?,
+    onSetzen: (String, (String?) -> Unit) -> Unit,
+    onZuruecksetzen: () -> Unit,
+    onZurueck: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val t = LocalTexte.current.knoten
+    BackHandler(onBack = onZurueck)
+    var eingabe by remember { mutableStateOf(eigenerKnoten.orEmpty()) }
+    var prueft by remember { mutableStateOf(false) }
+    var meldung by remember { mutableStateOf<String?>(null) }
+    Column(modifier.fillMaxSize()) {
+        Kopfzeile(t.titel, onZurueck = onZurueck)
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 28.dp),
+        ) {
+            Text(t.erklaerung, style = Schrift.Klein, color = Farbe.Weich, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
+            Gruppe {
+                Eingabe(
+                    wert = eingabe,
+                    onWert = { eingabe = it; meldung = null },
+                    platzhalter = t.platzhalter,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 16.dp, vertical = 15.dp)
+                        .testTag("knoten_eingabe"),
+                    tastatur = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrectEnabled = false,
+                        capitalization = KeyboardCapitalization.None,
+                    ),
+                )
+            }
+            meldung?.let { Warnhinweis(it, Modifier.padding(top = 10.dp)) }
+            Spacer(Modifier.height(14.dp))
+            Knopf(
+                text = if (prueft) t.prueft else t.speichern,
+                onKlick = {
+                    prueft = true
+                    meldung = null
+                    onSetzen(eingabe) { fehler ->
+                        prueft = false
+                        if (fehler == null) onZurueck() else meldung = fehler
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("knoten_speichern"),
+                aktiv = !prueft && eingabe.isNotBlank(),
+            )
+            if (eigenerKnoten != null) {
+                Spacer(Modifier.height(10.dp))
+                Knopf(
+                    text = t.standardVerwenden,
+                    onKlick = { onZuruecksetzen(); onZurueck() },
+                    modifier = Modifier.fillMaxWidth().testTag("knoten_standard"),
+                    art = Knopfart.STILL,
+                    aktiv = !prueft,
+                )
+            }
+            Fussnote(t.fussnote)
         }
     }
 }

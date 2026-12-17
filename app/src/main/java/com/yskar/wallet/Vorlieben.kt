@@ -69,6 +69,15 @@ class Vorlieben(context: Context) {
         get() = p.getString("sprache", null)
         set(wert) = p.edit().putString("sprache", wert).apply()
 
+    /**
+     * Der eigene Full Node ("Eigener Knoten" in den Einstellungen), schon
+     * geprueft (`netz/Knotenadresse`) - null: der Standard. Bleibt beim
+     * Entfernen der Wallet stehen; er gehoert zum Geraet, nicht zur Adresse.
+     */
+    var eigenerKnoten: String?
+        get() = p.getString("eigener_knoten", null)
+        set(wert) = p.edit().apply { if (wert == null) remove("eigener_knoten") else putString("eigener_knoten", wert) }.apply()
+
     /** Die Sprache, die gilt: die gewaehlte, sonst die des Geraets. */
     val geltendeSprache: Sprache
         get() = Sprache.ausKennung(sprache) ?: Sprache.fuerSystem(Locale.getDefault())

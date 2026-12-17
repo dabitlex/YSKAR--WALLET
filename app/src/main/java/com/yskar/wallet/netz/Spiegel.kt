@@ -40,6 +40,12 @@ class Spiegel(
     private val spiegelAdresse: String = STANDARD_SPIEGEL,
     /** Nur fuer den Probelauf beim Entwickeln. Sonst fragt die App den Spiegel. */
     private val knotenFest: String? = null,
+    /**
+     * Der EIGENE Knoten aus den Einstellungen - schon geprueft
+     * ([Knotenadresse]). Gesetzt, gilt er fuer Senden und Pruefen, vor allem
+     * anderen; der Spiegel wird dann nicht nach einem Knoten gefragt.
+     */
+    private val eigenerKnoten: () -> String? = { null },
 ) {
 
     companion object {
@@ -118,6 +124,9 @@ class Spiegel(
      */
     fun knotenAdresse(): String {
         knotenFest?.let { return it.trimEnd('/') }
+        eigenerKnoten()?.let { k ->
+            (Knotenadresse.pruefe(k) as? Knotenadresse.Ergebnis.Ok)?.let { return it.adresse }
+        }
         knotenGemerkt?.let { return it }
 
         val gefunden = try {

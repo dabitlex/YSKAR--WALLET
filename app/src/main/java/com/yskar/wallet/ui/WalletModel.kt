@@ -30,6 +30,7 @@ import com.yskar.wallet.netz.Waechter
 import com.yskar.wallet.netz.HttpTransport
 import com.yskar.wallet.netz.DateiAblage
 import com.yskar.wallet.netz.Kopfabgleich
+import com.yskar.wallet.netz.Knotentest
 import com.yskar.wallet.netz.Pruefung
 import com.yskar.wallet.netz.spiegelMainnet
 import com.yskar.wallet.otc.Ablauf
@@ -74,8 +75,9 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
 
     private val tresor: Tresor = tresorFuer(app)
     private val bioSchluessel = BioSchluessel()
-    private val spiegel: Spiegel = spiegelMainnet()
     private val vorlieben = Vorlieben(app)
+    /** Fragt den eigenen Knoten aus den Einstellungen zuerst - sonst wie immer den Spiegel. */
+    private val spiegel: Spiegel = Spiegel(HttpTransport(), eigenerKnoten = { vorlieben.eigenerKnoten })
 
     /**
      * SPV: Das Guthaben selbst pruefen (Header-Kette + Kontobeweis vom Full
@@ -111,6 +113,7 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
     private val _stand = MutableStateFlow(
         Stand(
             sprache = vorlieben.geltendeSprache,
+            eigenerKnoten = vorlieben.eigenerKnoten,
             kontakte = kontaktspeicher.liste,
             tausche = tauschspeicher.buch,
         ),
@@ -189,6 +192,8 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
          */
         val pruefung: Pruefung.Befund? = null,
         val prueftGerade: Boolean = false,
+        /** Der eigene Knoten aus den Einstellungen - null: der Standard. */
+        val eigenerKnoten: String? = null,
         /** Wann dieses Geraet die ersten Schritte der letzten Überweisung erlebt hat. */
         val sendeZeiten: Sendezeiten = Sendezeiten(),
         /** Die Sprache der App - siehe `sprache/Sprache.kt`. */
@@ -852,6 +857,41 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * "Eigener Knoten": erst pruefen (Adresse erlaubt, antwortet, liefert den
+     * Anker), dann speichern. [fertig] bekommt null oder die Fehlermeldung.
+     */
+    fun knotenSetzen(eingabe: String, fertig: (String?) -> Unit) {
+        viewModelScope.launch {
+            val e = withContext(Dispatchers.IO) { Knotentest.pruefen(spvTransport, eingabe) }
+            val tk = t.knoten
+            when (e) {
+                is Knotentest.Ergebnis.Ok -> {
+                    withContext(Dispatchers.IO) { vorlieben.eigenerKnoten = e.adresse }
+                    setze { it.copy(eigenerKnoten = e.adresse, pruefung = null, hinweis = tk.gespeichert, fehler = null) }
+                    fertig(null)
+                    kontoLaden(leise = true)
+                }
+                is Knotentest.Ergebnis.Falsch -> fertig(
+                    when (e.fehler) {
+                        Knotentest.Fehler.FORMAT -> tk.fehlerFormat
+                        Knotentest.Fehler.HTTP_NUR_PRIVAT -> tk.fehlerHttpNurPrivat
+                        Knotentest.Fehler.NICHT_ERREICHBAR -> tk.fehlerNichtErreichbar
+                        Knotentest.Fehler.KEIN_SPV -> tk.fehlerKeinSpv
+                        Knotentest.Fehler.ANDERE_KETTE -> tk.fehlerAndereKette
+                    },
+                )
+            }
+        }
+    }
+
+    /** Zurueck zum Standard: Spiegel, sonst pool.yskar.app. */
+    fun knotenZuruecksetzen() {
+        vorlieben.eigenerKnoten = null
+        setze { it.copy(eigenerKnoten = null, pruefung = null, hinweis = t.knoten.zurueckgesetzt, fehler = null) }
+        kontoLaden(leise = true)
+    }
+
     private fun merkeOhneMeldung(konto: Konto) {
         val befund = Waechter.pruefe(
             konto,
@@ -1295,6 +1335,7 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
                 verborgen = it.verborgen,
                 zeitraum = it.zeitraum,
                 sprache = it.sprache,
+                eigenerKnoten = it.eigenerKnoten,
                 hinweis = t.modell.walletEntfernt,
             )
         }

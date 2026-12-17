@@ -16,6 +16,9 @@ import java.net.URL
  * NUR HTTPS. Eine Klartextverbindung wird abgelehnt, nicht stillschweigend
  * aufgebaut: Wer die Adresse des Knotens aus einer Antwort uebernimmt
  * (siehe Spiegel.knotenAdresse), darf dabei nie auf http zurueckfallen.
+ * Einzige Ausnahme: http zu einer PRIVATEN IPv4 (Heimnetz, VPN) - fuer den
+ * eigenen Knoten, siehe [Knotenadresse]. Weiterleitungen folgt der Transport
+ * nie, also kann auch keine Antwort von dort ins offene Netz umlenken.
  *
  * DIESE AUFRUFE BLOCKIEREN. Sie gehoeren auf einen Hintergrund-Dispatcher,
  * nie auf den Hauptthread - Android wirft dort NetworkOnMainThreadException.
@@ -27,7 +30,9 @@ class HttpTransport(
 
     override fun anfrage(methode: String, url: String, rumpf: String?): Spiegel.Antwort {
         val ziel = URL(url)
-        if (!ziel.protocol.equals("https", ignoreCase = true)) {
+        if (!ziel.protocol.equals("https", ignoreCase = true) &&
+            !Knotenadresse.klartextErlaubt(ziel.protocol, ziel.host)
+        ) {
             throw NetzFehler(
                 NetzFehler.Ursache.ANTWORT, 0,
                 "nur https erlaubt, war: ${ziel.protocol}",

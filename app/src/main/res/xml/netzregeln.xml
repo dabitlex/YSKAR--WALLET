@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Klartext (http) laesst Android hier grundsaetzlich zu - aber die App selbst
+  erlaubt ihn nur zu einer privaten IPv4 (Heimnetz, VPN) fuer den eigenen
+  Knoten: netz/Knotenadresse.kt, durchgesetzt in netz/HttpTransport.kt, dem
+  einzigen Netzweg der App. IP-Bereiche kann diese Datei nicht ausdruecken.
+  Zertifikate: nur die des Systems, keine vom Nutzer installierten.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
