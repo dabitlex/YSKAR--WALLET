@@ -42,6 +42,7 @@ interface Texte {
     val signatur: SignaturTexte
     val kontakte: KontakteTexte
     val otc: OtcTexte
+    val pruefung: PruefungTexte
 }
 
 object Deutsch : Texte {
@@ -59,6 +60,7 @@ object Deutsch : Texte {
     override val signatur = SignaturDe
     override val kontakte = KontakteDe
     override val otc = OtcDe
+    override val pruefung = PruefungDe
 }
 
 object Englisch : Texte {
@@ -76,6 +78,7 @@ object Englisch : Texte {
     override val signatur = SignaturEn
     override val kontakte = KontakteEn
     override val otc = OtcEn
+    override val pruefung = PruefungEn
 }
 
 fun texteFuer(sprache: Sprache): Texte = when (sprache) {

@@ -28,6 +28,9 @@ import com.yskar.wallet.netz.Verlaufsbestand
 import com.yskar.wallet.netz.Verlaufslader
 import com.yskar.wallet.netz.Waechter
 import com.yskar.wallet.netz.HttpTransport
+import com.yskar.wallet.netz.DateiAblage
+import com.yskar.wallet.netz.Kopfabgleich
+import com.yskar.wallet.netz.Pruefung
 import com.yskar.wallet.netz.spiegelMainnet
 import com.yskar.wallet.otc.Ablauf
 import com.yskar.wallet.otc.Auftrag
@@ -73,6 +76,21 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
     private val bioSchluessel = BioSchluessel()
     private val spiegel: Spiegel = spiegelMainnet()
     private val vorlieben = Vorlieben(app)
+
+    /**
+     * SPV: Das Guthaben selbst pruefen (Header-Kette + Kontobeweis vom Full
+     * Node). Ein eigener Transport, damit eine langsame Pruefung nie den
+     * Spiegel aufhaelt. Die Header-Kette liegt in einer kleinen Datei im
+     * privaten Speicher - oeffentliche Daten, an keine Adresse gebunden.
+     */
+    private val spvTransport: Spiegel.Transport = HttpTransport()
+    private val kopfabgleich = Kopfabgleich(
+        spvTransport,
+        { spiegel.knotenAdresse() },
+        DateiAblage(java.io.File(app.filesDir, "spv-koepfe.txt")),
+    )
+    private val guthabenPruefung = Pruefung(spvTransport, { spiegel.knotenAdresse() }, kopfabgleich)
+    private var pruefungLaeuft = false
 
     /** Namen fuer Adressen - nur auf diesem Geraet (`Kontaktspeicher`). */
     private val kontaktspeicher = Kontaktspeicher(app)
@@ -165,6 +183,12 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
          */
         val bekanntesGuthaben: Long? = null,
         val bekanntSeit: Long? = null,
+        /**
+         * SPV: was die eigene Pruefung ueber das bestaetigte Guthaben sagt.
+         * Nur zum Anzeigen - Senden haengt nie davon ab.
+         */
+        val pruefung: Pruefung.Befund? = null,
+        val prueftGerade: Boolean = false,
         /** Wann dieses Geraet die ersten Schritte der letzten Überweisung erlebt hat. */
         val sendeZeiten: Sendezeiten = Sendezeiten(),
         /** Die Sprache der App - siehe `sprache/Sprache.kt`. */
@@ -514,6 +538,7 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
                             // dieser. Lieber ein Strich als eine fremde Zahl.
                             bekanntesGuthaben = null,
                             bekanntSeit = null,
+                            pruefung = null,
                             hinweis = if (a.neueWallet) t.modell.walletAngelegt
                             else t.modell.walletWiederhergestellt,
                         )
@@ -638,6 +663,8 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
         hinweis = null,
         netzMeldung = null,
         sendeFehler = null,
+        pruefung = null,
+        prueftGerade = false,
     )
 
     /**
@@ -769,6 +796,7 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
                     merkeOhneMeldung(k)
                     vorlieben.standMerken(k.guthaben, jetzt)
                 }
+                guthabenPruefen(adresse, k.guthaben)
                 // Fuer das Diagramm fehlen vielleicht noch aeltere Seiten.
                 kurveNachladen()
             } catch (e: NetzFehler) {
@@ -789,6 +817,37 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
                         wartendeZahlung = if (it.ansicht is Ansicht.Sperre) it.wartendeZahlung else null,
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * SPV: das bestaetigte Guthaben selbst pruefen - im Hintergrund, nie
+     * blockierend, hoechstens eine Pruefung zur Zeit. Nur wenn sich etwas
+     * geaendert hat (neue Hoehe, anderes Guthaben) oder noch nichts geprueft ist.
+     */
+    private fun guthabenPruefen(adresse: String, spiegelGuthaben: Long) {
+        if (pruefungLaeuft) return
+        val vorher = _stand.value.pruefung
+        val spitze = _stand.value.spitze
+        val unveraendert = vorher is Pruefung.Befund.Geprueft &&
+            vorher.hoehe == spitze &&
+            vorher.guthaben == java.math.BigInteger.valueOf(spiegelGuthaben)
+        if (unveraendert) return
+        pruefungLaeuft = true
+        setze { it.copy(prueftGerade = true) }
+        viewModelScope.launch {
+            val befund = try {
+                withContext(Dispatchers.IO) { guthabenPruefung.pruefe(adresse, spiegelGuthaben) }
+            } catch (e: RuntimeException) {
+                Pruefung.Befund.NichtGeprueft(Pruefung.Grund.ANTWORT, e.javaClass.simpleName)
+            } finally {
+                pruefungLaeuft = false
+            }
+            setze {
+                // Inzwischen gesperrt oder eine andere Wallet: verwerfen.
+                if (it.ansicht is Ansicht.Sperre || it.adresse != adresse) it.copy(prueftGerade = false)
+                else it.copy(pruefung = befund, prueftGerade = false)
             }
         }
     }

@@ -24,6 +24,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +49,7 @@ import com.yskar.wallet.netz.Art
 import com.yskar.wallet.netz.Betrag
 import com.yskar.wallet.netz.Guthabenverlauf
 import com.yskar.wallet.netz.Konto
+import com.yskar.wallet.netz.Pruefung
 import com.yskar.wallet.netz.VerlaufEintrag
 import com.yskar.wallet.sprache.Texte
 import java.time.Instant
@@ -154,6 +159,8 @@ fun WalletScreen(
     kurve: Guthabenverlauf.Ergebnis? = null,
     zeitraum: Guthabenverlauf.Zeitraum = Guthabenverlauf.Zeitraum.TAGE_30,
     onZeitraum: (Guthabenverlauf.Zeitraum) -> Unit = {},
+    pruefung: Pruefung.Befund? = null,
+    prueftGerade: Boolean = false,
 ) {
     val ctx = LocalContext.current
     val t = LocalTexte.current
@@ -267,6 +274,9 @@ fun WalletScreen(
                             Modifier.fillMaxWidth().padding(end = 6.dp),
                             verborgen = verborgen,
                         )
+                    }
+                    if (guthaben != null && (pruefung != null || prueftGerade)) {
+                        PruefPlakette(pruefung, prueftGerade, verborgen)
                     }
                 }
             }
@@ -630,4 +640,71 @@ private fun adresseTeilen(ctx: Context, adresse: String, titel: String) {
     }
     // Ohne eine App, die Text annimmt, gaebe startActivity eine Ausnahme.
     runCatching { ctx.startActivity(Intent.createChooser(absicht, titel)) }
+}
+
+/**
+ * SPV: die Plakette unter dem Guthaben - ob diese Wallet das bestaetigte
+ * Guthaben selbst nachgerechnet hat (Header-Kette + Kontobeweis).
+ * Antippen klappt die Erklaerung auf. Sie haelt nichts auf: Senden haengt
+ * nie davon ab. Bei verborgenem Guthaben nennt sie keine Betraege.
+ */
+@Composable
+private fun PruefPlakette(befund: Pruefung.Befund?, prueft: Boolean, verborgen: Boolean) {
+    val t = LocalTexte.current
+    val p = t.pruefung
+    var offen by rememberSaveable { mutableStateOf(false) }
+    fun block(h: Long) = String.format(t.locale, "%,d", h)
+
+    val (kurz, farbe) = when {
+        befund is Pruefung.Befund.Geprueft -> p.geprueft(block(befund.hoehe)) to Farbe.Eingang
+        befund is Pruefung.Befund.Abweichung -> p.abweichung to Farbe.Lampe
+        befund == null && prueft -> p.prueft to Farbe.Leise
+        else -> p.nichtGeprueft to Farbe.Leise
+    }
+    val lang: String? = when (befund) {
+        is Pruefung.Befund.Geprueft -> p.geprueftLang(
+            block(befund.hoehe),
+            DateTimeFormatter.ofPattern("d. MMM yyyy, HH:mm", t.locale)
+                .format(Instant.ofEpochSecond(befund.blockZeit).atZone(ZoneId.systemDefault())),
+        )
+        is Pruefung.Befund.Abweichung -> if (verborgen) p.abweichung else p.abweichungLang(
+            block(befund.hoehe),
+            Betrag.genau(befund.geprueft.toLong(), t.locale),
+            Betrag.genau(befund.spiegel, t.locale),
+        )
+        is Pruefung.Befund.NichtGeprueft -> when (befund.grund) {
+            Pruefung.Grund.OFFLINE -> p.grundOffline
+            Pruefung.Grund.KNOTEN_OHNE_SPV -> p.grundKnotenOhneSpv
+            Pruefung.Grund.NICHT_AKTUELL -> p.grundNichtAktuell
+            Pruefung.Grund.UNGUELTIG -> p.grundUngueltig
+            Pruefung.Grund.ANTWORT -> p.grundAntwort
+        }
+        null -> null
+    }
+
+    Column(Modifier.fillMaxWidth().padding(end = 6.dp)) {
+        Text(
+            kurz,
+            style = Schrift.Hinweis.copy(fontSize = 12.sp),
+            color = farbe,
+            modifier = Modifier
+                .heightIn(min = 32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(
+                    enabled = lang != null,
+                    role = Role.Button,
+                    onClickLabel = p.titel,
+                    onClick = { offen = !offen },
+                )
+                .padding(vertical = 8.dp),
+        )
+        if (offen && lang != null) {
+            Text(
+                lang + "\n\n" + p.wasHeisstDas,
+                style = Schrift.Klein,
+                color = Farbe.Weich,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
+    }
 }

@@ -435,6 +435,8 @@ private fun Wallet(
             verborgen = stand.verborgen,
             bekanntesGuthaben = stand.bekanntesGuthaben,
             bekanntSeit = stand.bekanntSeit,
+            pruefung = stand.pruefung,
+            prueftGerade = stand.prueftGerade,
             onVerbergen = model::verbergen,
             kontakte = stand.kontakte,
             kurve = stand.kurve,

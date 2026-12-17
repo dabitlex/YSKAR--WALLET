@@ -223,14 +223,21 @@ object Kopfkette {
     }
 
     /** Einen Header anhaengen. Wirft nie. `jetzt`: Unix-Sekunden der Uhr des Geraets. */
-    fun anhaengen(stand: KopfStand, roh: ByteArray, jetzt: Long, netz: KopfNetz = KopfNetz.MAINNET): KopfErgebnis =
+    fun anhaengen(
+        stand: KopfStand,
+        roh: ByteArray,
+        jetzt: Long,
+        netz: KopfNetz = KopfNetz.MAINNET,
+        /** Wie viele Header der Stand behaelt - mindestens ankerLaenge(); mehr, um Umbauten zurueckzugehen. */
+        behalten: Int = ankerLaenge(netz),
+    ): KopfErgebnis =
         try {
-            pruefe(stand, roh, jetzt, netz)
+            pruefe(stand, roh, jetzt, netz, maxOf(behalten, ankerLaenge(netz)))
         } catch (e: RuntimeException) {
             KopfErgebnis.Fehler("unlesbar", e.message)
         }
 
-    private fun pruefe(stand: KopfStand, roh: ByteArray, jetzt: Long, netz: KopfNetz): KopfErgebnis {
+    private fun pruefe(stand: KopfStand, roh: ByteArray, jetzt: Long, netz: KopfNetz, behalten: Int): KopfErgebnis {
         // 1. lesbar, Proof of Work gegen die genannte Difficulty, Versionsregel (block.ts precheckHeader)
         if (roh.size != HEADER_BYTES) return KopfErgebnis.Fehler("unlesbar")
         val h = try { lies(roh) } catch (e: IllegalArgumentException) { return KopfErgebnis.Fehler("unlesbar", e.message) }
@@ -256,7 +263,7 @@ object Kopfkette {
         if (h.height >= netz.v5Height && ts < vor.timestamp!!) return KopfErgebnis.Fehler("timestamp", "before_parent")
 
         // 4. Difficulty (validate.ts checkDifficulty)
-        val timings = stand.koepfe.zipWithNext { a, b -> Loesung(b.difficulty, b.timestamp!! - a.timestamp!!) }
+        val timings = stand.koepfe.takeLast(ankerLaenge(netz)).zipWithNext { a, b -> Loesung(b.difficulty, b.timestamp!! - a.timestamp!!) }
             .takeLast(netz.lwmaWindow + 1)
         val roh0 = Anpassung.erwartet(timings, netz)
         val elapsed = if (ts > vor.timestamp!!) ts - vor.timestamp else 0L
@@ -267,19 +274,44 @@ object Kopfkette {
         }
         if (h.difficulty < netz.minDifficulty) return KopfErgebnis.Fehler("difficulty", "unter der Untergrenze ${netz.minDifficulty}")
 
-        val koepfe = (stand.koepfe + h).takeLast(ankerLaenge(netz))
+        val koepfe = (stand.koepfe.takeLast(behalten - 1) + h)
         return KopfErgebnis.Ok(KopfStand(koepfe, h.hash, stand.arbeitSeitAnker + h.difficulty))
     }
 
     /** Mehrere Header nacheinander; beim ersten Fehler Schluss. Liefert Stand, Index des Fehlers (oder -1) und Fehler. */
-    fun kettePruefen(stand: KopfStand, roh: List<ByteArray>, jetzt: Long, netz: KopfNetz = KopfNetz.MAINNET): Triple<KopfStand, Int, KopfErgebnis.Fehler?> {
+    fun kettePruefen(
+        stand: KopfStand,
+        roh: List<ByteArray>,
+        jetzt: Long,
+        netz: KopfNetz = KopfNetz.MAINNET,
+        behalten: Int = ankerLaenge(netz),
+    ): Triple<KopfStand, Int, KopfErgebnis.Fehler?> {
         var s = stand
         for (i in roh.indices) {
-            when (val r = anhaengen(s, roh[i], jetzt, netz)) {
+            when (val r = anhaengen(s, roh[i], jetzt, netz, behalten)) {
                 is KopfErgebnis.Ok -> s = r.stand
                 is KopfErgebnis.Fehler -> return Triple(s, i, r)
             }
         }
         return Triple(s, -1, null)
     }
+
+    /**
+     * Den Stand auf Hoehe [hoehe] zuruecksetzen - fuer einen Umbau der Kette.
+     * Null, wenn [hoehe] nicht im Fenster liegt oder danach weniger als
+     * ankerLaenge() Header uebrig blieben (dann laesst sich der naechste
+     * Header nicht mehr nachrechnen). Die Arbeit der verworfenen Header geht ab.
+     */
+    fun zurueckBis(stand: KopfStand, hoehe: Long, netz: KopfNetz = KopfNetz.MAINNET): KopfStand? {
+        val i = stand.koepfe.indexOfFirst { it.height == hoehe }
+        if (i < 0) return null
+        val bleibt = stand.koepfe.subList(0, i + 1).toList()
+        val erstHoehe = bleibt.first().height
+        if (bleibt.size < ankerLaenge(netz) && erstHoehe != 0L) return null
+        val weg = stand.koepfe.subList(i + 1, stand.koepfe.size).fold(BigInteger.ZERO) { a, k -> a + k.difficulty }
+        return KopfStand(bleibt, bleibt.last().hash, stand.arbeitSeitAnker - weg)
+    }
+
+    /** Der Header auf Hoehe [hoehe], wenn er im Fenster liegt. */
+    fun kopfAuf(stand: KopfStand, hoehe: Long): Kopf? = stand.koepfe.firstOrNull { it.height == hoehe }
 }
