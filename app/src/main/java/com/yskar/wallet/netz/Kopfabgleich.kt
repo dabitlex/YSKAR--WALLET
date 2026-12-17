@@ -35,6 +35,12 @@ class Kopfabgleich(
     private val ablage: Ablage,
     private val anker: Anker = Anker.MAINNET,
     private val netz: KopfNetz = KopfNetz.MAINNET,
+    /**
+     * Die abgelegte Kette beim Laden nach den Regeln nachpruefen (Gegenpruefung
+     * SPV-1). Nur Tests schalten das ab - um einen Umbau mit selbstgebauten
+     * Headern ohne echten Proof of Work nachzustellen.
+     */
+    internal val ablagePruefen: Boolean = true,
 ) {
     companion object {
         const val FENSTER = 200
@@ -189,8 +195,13 @@ class Kopfabgleich(
         val j = try { JsonBaum.lies(a.text) as? Map<*, *> } catch (e: RuntimeException) { null }
             ?: throw AbrufFehler("json")
         if (j["format"] != "yskar-headers-1") throw AbrufFehler("format")
-        val tip = (j["tip"] as? Number)?.toLong() ?: throw AbrufFehler("json")
+        // Die Antwort muss zu sich selbst und zur Frage passen (Gegenpruefung SPV-2).
+        val from = ganzzahl(j["from"]) ?: throw AbrufFehler("json")
+        if (from != von) throw AbrufFehler("antwort_widerspruch:from")
+        val tip = ganzzahl(j["tip"]) ?: throw AbrufFehler("json")
+        if (tip < 0) throw AbrufFehler("json")
         val tipHash = (j["tipHash"] as? String)?.let { runCatching { Hex.fromHex(it) }.getOrNull() } ?: throw AbrufFehler("json")
+        if (tipHash.size != 32) throw AbrufFehler("json")
         val liste = j["headers"] as? List<*> ?: throw AbrufFehler("json")
         if (liste.size > anzahl) throw AbrufFehler("zu_viele")
         val roh = liste.map { s ->
@@ -198,7 +209,25 @@ class Kopfabgleich(
             if (h.size != Kopfkette.HEADER_BYTES) throw AbrufFehler("json")
             h
         }
+        // Lueckenlos ab `from`, und nie ueber die genannte Spitze hinaus.
+        for ((i, h) in roh.withIndex()) {
+            val k = runCatching { Kopfkette.lies(h) }.getOrNull() ?: throw AbrufFehler("json")
+            if (k.height != von + i) throw AbrufFehler("antwort_widerspruch:hoehe")
+            if (k.height > tip) throw AbrufFehler("antwort_widerspruch:tip")
+            if (k.height == tip && !k.hash.contentEquals(tipHash)) throw AbrufFehler("antwort_widerspruch:tipHash")
+        }
+        // Weniger geliefert als erbeten, obwohl die Spitze weiter ist: Der Knoten verschweigt etwas.
+        val erwartet = minOf(anzahl.toLong(), maxOf(0L, tip - von + 1))
+        if (roh.size.toLong() != erwartet) throw AbrufFehler("antwort_widerspruch:anzahl")
         return Koepfe(tip, tipHash, roh)
+    }
+
+    /** Ganze Zahl aus dem JSON - auch 13782.0 zaehlt, 13782.5 nicht. */
+    private fun ganzzahl(x: Any?): Long? = when (x) {
+        is Int -> x.toLong()
+        is Long -> x
+        is Number -> x.toDouble().let { d -> if (d == Math.floor(d) && !d.isInfinite()) d.toLong() else null }
+        else -> null
     }
 
     // ------------------------------------------------------------ Ablage
@@ -224,6 +253,40 @@ class Kopfabgleich(
             if (koepfe[i].height != koepfe[i - 1].height + 1 || !koepfe[i].prevHash.contentEquals(koepfe[i - 1].hash)) return null
         }
         if (koepfe.size < Kopfkette.ankerLaenge(netz) || koepfe.last().height < anker.hoehe || arbeit.signum() < 0) return null
+        if (ablagePruefen && !ablageGueltig(koepfe, arbeit)) return null
         KopfStand(koepfe, koepfe.last().hash, arbeit)
     }.getOrNull()
+
+    /**
+     * Die Datei liegt im privaten Speicher (kein Backup) - aendern kann sie
+     * nur die App selbst oder wer Root hat. Trotzdem wird nichts ungeprueft
+     * uebernommen:
+     *  - jeder Header traegt echten Proof of Work und die richtige Version,
+     *  - ab dem 48. Header jeder Header nach allen Regeln (wie beim Abruf),
+     *  - liegt der Anker im Fenster, muss er es sein, und die Arbeit seit dem
+     *    Anker ist genau die Summe danach; sonst mindestens die Summe des Fensters.
+     * Was durchfaellt: null - der Abgleich beginnt neu am Anker.
+     */
+    private fun ablageGueltig(koepfe: List<com.yskar.wallet.kern.Kopf>, arbeit: BigInteger): Boolean {
+        for (k in koepfe) {
+            if (!com.yskar.wallet.kern.Schwierigkeit.erfuellt(k.hash, k.difficulty)) return false
+            val sollVersion = if (k.height >= netz.v6Height) com.yskar.wallet.kern.Params.BLOCK_VERSION_V6.toLong() else 1L
+            if (k.version != sollVersion) return false
+        }
+        val n = Kopfkette.ankerLaenge(netz)
+        val basis = koepfe.take(n)
+        val start = KopfStand(basis, basis.last().hash, BigInteger.ZERO)
+        // Zukunft: Was einmal angenommen war, darf heute nicht an der Uhr scheitern.
+        val (_, index, _) = Kopfkette.kettePruefen(start, koepfe.drop(n).map { it.roh }, Long.MAX_VALUE / 4, netz, FENSTER)
+        if (index >= 0) return false
+
+        val ankerKopf = koepfe.firstOrNull { it.height == anker.hoehe }
+        return if (ankerKopf != null) {
+            ankerKopf.hash.contentEquals(anker.hash) &&
+                arbeit == koepfe.filter { it.height > anker.hoehe }.fold(BigInteger.ZERO) { a, k -> a + k.difficulty }
+        } else {
+            koepfe.first().height > anker.hoehe &&
+                arbeit >= koepfe.fold(BigInteger.ZERO) { a, k -> a + k.difficulty }
+        }
+    }
 }

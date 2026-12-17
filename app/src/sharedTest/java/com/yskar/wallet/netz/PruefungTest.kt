@@ -36,6 +36,8 @@ class PruefungTest {
         var koepfe: List<String> = echt,
         var beweis: String? = beweisText,
         var status: Int = 200,
+        /** Verfaelscht die /headers-Antwort (Text) - fuer die Gegenpruefung SPV-2. */
+        var verfaelschen: (String) -> String = { it },
     ) : Spiegel.Transport {
         val abrufe = ArrayList<String>()
         override fun anfrage(methode: String, url: String, rumpf: String?): Spiegel.Antwort {
@@ -52,7 +54,7 @@ class PruefungTest {
                 val stueck = koepfe.drop((von - ab).toInt()).take(n)
                 val tipHash = Hex.toHex(Hashes.sha256d(Hex.fromHex(koepfe.last())))
                 val liste = stueck.joinToString(",") { "\"$it\"" }
-                return Spiegel.Antwort(200, """{"format":"yskar-headers-1","from":$von,"tip":$tip,"tipHash":"$tipHash","headers":[$liste]}""")
+                return Spiegel.Antwort(200, verfaelschen("""{"format":"yskar-headers-1","from":$von,"tip":$tip,"tipHash":"$tipHash","headers":[$liste]}"""))
             }
             return Spiegel.Antwort(404, "{}")
         }
@@ -189,13 +191,13 @@ class PruefungTest {
         }
 
         val (leicht, _) = ablage(schwerer = false)
-        val wenig = Kopfabgleich(Knoten(), { "https://knoten.test" }, leicht).abgleichen(jetzt)
+        val wenig = Kopfabgleich(Knoten(), { "https://knoten.test" }, leicht, ablagePruefen = false).abgleichen(jetzt)
         assertTrue(wenig.toString(), wenig is Kopfabgleich.Ergebnis.Ok && wenig.umgebaut)
         assertEquals(Hex.toHex(stand.tipHash), Hex.toHex((wenig as Kopfabgleich.Ergebnis.Ok).stand.tipHash))
         assertEquals(stand.arbeitSeitAnker, wenig.stand.arbeitSeitAnker)
 
         val (schwer, eigeneSpitze) = ablage(schwerer = true)
-        val viel = Kopfabgleich(Knoten(), { "https://knoten.test" }, schwer).abgleichen(jetzt)
+        val viel = Kopfabgleich(Knoten(), { "https://knoten.test" }, schwer, ablagePruefen = false).abgleichen(jetzt)
         assertTrue(viel.toString(), viel is Kopfabgleich.Ergebnis.Fehler)
         assertEquals("umbau_weniger_arbeit", (viel as Kopfabgleich.Ergebnis.Fehler).grund)
         assertEquals(Hex.toHex(eigeneSpitze), Hex.toHex(viel.stand!!.tipHash))
@@ -207,5 +209,94 @@ class PruefungTest {
         assertTrue(p.pruefe(adresse, spiegel) is Pruefung.Befund.Geprueft)
         assertNotNull(a.letzterStand())
         assertTrue(k.abrufe.first(), k.abrufe.first().contains("from=${Anker.MAINNET.hoehe - Kopfkette.ankerLaenge() + 1}"))
+    }
+
+    // ------------------------------------------------ Gegenpruefung SPV-1
+
+    /** Eine echte, gepruefte Ablage - Grundlage fuer die Manipulationen. */
+    private fun echteAblage(): String {
+        val s = Speicher()
+        val (p, _) = pruefung(Knoten(), s)
+        assertTrue(p.pruefe(adresse, spiegel) is Pruefung.Befund.Geprueft)
+        return s.text!!
+    }
+
+    private fun beginntAmAnker(ablage: String) {
+        val k = Knoten()
+        val (p, _) = pruefung(k, Speicher(ablage))
+        assertTrue(p.pruefe(adresse, spiegel) is Pruefung.Befund.Geprueft)
+        val ankerStart = Anker.MAINNET.hoehe - Kopfkette.ankerLaenge() + 1
+        assertTrue(k.abrufe.first(), k.abrufe.first().contains("from=$ankerStart"))
+    }
+
+    @Test
+    fun echteAblageWirdUebernommen() {
+        val k = Knoten()
+        val (p, _) = pruefung(k, Speicher(echteAblage()))
+        assertTrue(p.pruefe(adresse, spiegel) is Pruefung.Befund.Geprueft)
+        assertTrue(k.abrufe.first(), k.abrufe.first().contains("from=${(auf["tip"] as Number).toLong() + 1}"))
+    }
+
+    @Test
+    fun ablageMitFalscherArbeitWirdVerworfen() {
+        val z = echteAblage().lines().toMutableList()
+        z[2] = (BigInteger(z[2]) + BigInteger.TEN.pow(30)).toString()
+        beginntAmAnker(z.joinToString("\n"))
+    }
+
+    @Test
+    fun ablageMitFremderSpitzeWirdVerworfen() {
+        // Spitze mit anderem stateRoot: verkettet bleibt alles, aber der PoW passt nicht mehr.
+        val z = echteAblage().lines().filter { it.isNotBlank() }.toMutableList()
+        val letzte = z.last()
+        z[z.size - 1] = letzte.substring(0, 144) + (if (letzte[144] == '0') "1" else "0") + letzte.substring(145)
+        beginntAmAnker(z.joinToString("\n"))
+    }
+
+    @Test
+    fun ablageMitUnterschlagenemHeaderWirdVerworfen() {
+        // Ein Header aus der Mitte fehlt: Hoehen und Verkettung brechen.
+        val z = echteAblage().lines().filter { it.isNotBlank() }.toMutableList()
+        z.removeAt(60)
+        beginntAmAnker(z.joinToString("\n"))
+    }
+
+    // ------------------------------------------------ Gegenpruefung SPV-2
+
+    private fun abgleichMit(verfaelschen: (String) -> String): Kopfabgleich.Ergebnis =
+        Kopfabgleich(Knoten(verfaelschen = verfaelschen), { "https://knoten.test" }, Speicher()).abgleichen(jetzt)
+
+    @Test
+    fun antwortMitFalschemFromWirdAbgelehnt() {
+        val e = abgleichMit { t -> Regex("\"from\":(\\d+)").replace(t) { m -> "\"from\":${m.groupValues[1].toLong() + 1}" } }
+        assertEquals("antwort_widerspruch:from", (e as Kopfabgleich.Ergebnis.Fehler).grund)
+    }
+
+    @Test
+    fun antwortMitFalschemTipHashWirdAbgelehnt() {
+        val e = abgleichMit { t ->
+            // Nur die zweite Antwort (ab der Ankerspitze) reicht bis zur Spitze.
+            if (t.contains("\"from\":${Anker.MAINNET.hoehe + 1}")) t.replace(Regex("\"tipHash\":\"[0-9a-f]{64}\""), "\"tipHash\":\"${"ab".repeat(32)}\"") else t
+        }
+        assertEquals("antwort_widerspruch:tipHash", (e as Kopfabgleich.Ergebnis.Fehler).grund)
+        // Der Anker steht, mehr nicht.
+        assertEquals(Anker.MAINNET.hoehe, e.stand!!.tip.height)
+    }
+
+    @Test
+    fun verschwiegeneHeaderWerdenErkannt() {
+        // Der Knoten nennt die echte Spitze, liefert aber nur die Haelfte - ohne Grund.
+        val e = abgleichMit { t ->
+            if (!t.contains("\"from\":${Anker.MAINNET.hoehe + 1}")) return@abgleichMit t
+            val h = Regex("\"headers\":\\[(.*)]").find(t)!!.groupValues[1].split(",")
+            t.replace(Regex("\"headers\":\\[.*]"), "\"headers\":[" + h.take(h.size / 2).joinToString(",") + "]")
+        }
+        assertEquals("antwort_widerspruch:anzahl", (e as Kopfabgleich.Ergebnis.Fehler).grund)
+    }
+
+    @Test
+    fun kurzerTipHashWirdAbgelehnt() {
+        val e = abgleichMit { it.replace(Regex("\"tipHash\":\"[0-9a-f]{64}\""), "\"tipHash\":\"abcd\"") }
+        assertEquals("json", (e as Kopfabgleich.Ergebnis.Fehler).grund)
     }
 }
