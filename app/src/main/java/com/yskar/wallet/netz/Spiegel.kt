@@ -8,6 +8,7 @@ import org.json.JSONObject
  * Verbindung zum Netz.
  *
  * LESEN geht an den Spiegel: Guthaben, Verlauf, Hoehe, Gebuehrenlage.
+ * Antwortet er beim Konto nicht, springt der Full Node ein ([konto]).
  * SENDEN geht an den Full Node, weil nur er Ueberweisungen in Bloecke
  * bringt. Beides wie in der bestehenden Wallet (src/netz/api.ts).
  *
@@ -56,6 +57,12 @@ class Spiegel(
 
         const val EXPLORER = "https://www.yskar.app/explorer"
 
+        /**
+         * Zeiger "von ganz oben" fuer [verlauf]: Hoehe und Stelle groesser als
+         * alles, was es gibt. Der Spiegel liest bis zu neun Ziffern Hoehe.
+         */
+        const val VON_OBEN = "999999999:0"
+
         private val KNOTEN_MUSTER = Regex("^https://[a-z0-9.-]+(:\\d{1,5})?/?$", RegexOption.IGNORE_CASE)
     }
 
@@ -87,7 +94,79 @@ class Spiegel(
 
     fun markt(): Markt = marktAus(lesen("/api/v2/fees"))
 
-    fun konto(adresse: String): Konto = kontoAus(lesen("/api/v2/account/$adresse"))
+    /**
+     * Das Konto - vom Spiegel, und wenn der nicht antwortet, vom Knoten.
+     *
+     * WARUM DER KNOTEN EINSPRINGT. Am 17.12.2026 brauchte der Spiegel fuer
+     * eine Adresse mit 88.660 Eingaengen 30 s; die App gab nach 20 s auf,
+     * und die Wallet liess sich nicht mehr oeffnen. Der Knoten liefert
+     * dasselbe Konto in unter 100 ms und in derselben Form - er kennt
+     * Guthaben, Nonce und Wartendes ohnehin genauer, der Spiegel fragt ihn
+     * dafuer selbst.
+     *
+     * Eine Antwort 4xx (etwa "Adresse ungueltig") gilt auch beim Knoten -
+     * dann bleibt es beim Fehler des Spiegels. Antwortet auch der Knoten
+     * nicht, ebenso.
+     */
+    fun konto(adresse: String): Konto =
+        try {
+            kontoAus(lesen("/api/v2/account/$adresse"))
+        } catch (e: NetzFehler) {
+            if (!e.offline && e.status in 400..499) throw e
+            kontoVomKnoten(adresse) ?: throw e
+        }
+
+    private fun kontoVomKnoten(adresse: String): Konto? {
+        val a = try {
+            transport.anfrage("GET", knotenAdresse() + "/api/v2/account/$adresse")
+        } catch (e: NetzFehler) {
+            return null
+        }
+        if (a.status !in 200..299) return null
+        val o = try {
+            JSONObject(a.text)
+        } catch (e: JSONException) {
+            return null
+        }
+        return kontoVomKnotenAus(o)
+    }
+
+    /**
+     * Ein Konto aus der Antwort des Knotens.
+     *
+     * DIE STELLE IM BLOCK ENTSCHEIDET. Die App erkennt einen Eintrag an
+     * (txid, Stelle, Art) - [Waechter.schluessel]. Ein Knoten ohne das Feld
+     * `idx` ergaebe lauter Stellen 0; der Waechter hielte dieselben
+     * Bewegungen vom Spiegel spaeter fuer neue und meldete sie. Darum:
+     * Fehlt `idx` auch nur einmal, kommt das Konto OHNE Verlauf
+     * ([Konto.verlaufBekannt] = false), Guthaben und Wartendes aber schon.
+     *
+     * DER VERLAUF DES KNOTENS IST KURZ: hoechstens 40 Eintraege aus den
+     * letzten 5.000 Bloecken. Der Zeiger fuer die naechste Seite zeigt
+     * darum auf den ganzen untersten Block noch einmal (Stelle 999999) -
+     * dort kann der Knoten mitten im Block aufgehoert haben. Doppelte
+     * nimmt der Verlaufslader heraus. Ohne Eintraege, aber mit Guthaben
+     * oder Nonce, beginnt der Spiegel von oben ([VON_OBEN]).
+     */
+    internal fun kontoVomKnotenAus(o: JSONObject): Konto {
+        val basis = kontoAus(o).copy(wartendQuelle = "fullnode")
+        val roh = o.optJSONArray("history")
+        val mitStelle = roh == null ||
+            (0 until roh.length()).all { roh.optJSONObject(it)?.has("idx") == true }
+        if (!mitStelle) {
+            return basis.copy(verlauf = emptyList(), verlaufWeiter = null, verlaufBekannt = false)
+        }
+        // Wie der Spiegel: juengste zuerst, im Block die hoehere Stelle zuerst.
+        val verlauf = basis.verlauf.sortedWith(
+            compareByDescending<VerlaufEintrag> { it.height }.thenByDescending { it.idx },
+        )
+        val weiter = when {
+            verlauf.isNotEmpty() -> "${verlauf.last().height}:999999"
+            basis.guthaben == 0L && basis.nonce == 0L -> null
+            else -> VON_OBEN
+        }
+        return basis.copy(verlauf = verlauf, verlaufWeiter = weiter)
+    }
 
     /**
      * Eine Seite des Verlaufs.

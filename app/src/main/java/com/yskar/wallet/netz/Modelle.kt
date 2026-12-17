@@ -79,6 +79,13 @@ data class Konto(
     val verlauf: List<VerlaufEintrag>,
     /** Zeiger auf die naechste Seite, null = Ende. */
     val verlaufWeiter: String?,
+    /**
+     * false: [verlauf] ist LEER, weil er gerade nicht zu haben war - nicht,
+     * weil es keine Bewegungen gibt. So kommt ein Konto vom Knoten, der die
+     * Stelle im Block noch nicht nennt ([Spiegel.konto]). Wer es benutzt,
+     * behaelt den Verlauf, den er schon hat.
+     */
+    val verlaufBekannt: Boolean = true,
 )
 
 data class VerlaufSeite(

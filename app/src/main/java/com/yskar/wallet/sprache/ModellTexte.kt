@@ -29,6 +29,8 @@ interface ModellTexte {
     val keineVerbindungAlterStand: String
     val keineVerbindung: String
     fun spiegelAntwortetNicht(status: Int): String
+    /** Das Konto kam vom Knoten, der Verlauf nicht (Spiegel.konto). */
+    val verlaufFolgt: String
 
     // Wallet
     val keineWalletHier: String
@@ -101,6 +103,9 @@ object ModellDe : ModellTexte {
     override val keineVerbindung = "Keine Verbindung."
     override fun spiegelAntwortetNicht(status: Int) =
         "Das Netz antwortet nicht wie erwartet ($status)."
+    override val verlaufFolgt =
+        "Der Spiegel antwortet gerade nicht. Guthaben und wartende Zahlungen " +
+            "kommen direkt vom Knoten; der Verlauf folgt, sobald der Spiegel wieder antwortet."
 
     override val keineWalletHier = "Auf diesem Gerät liegt keine Wallet."
     override val walletEntfernt = "Die Wallet wurde von diesem Gerät entfernt."
@@ -150,6 +155,9 @@ object ModellEn : ModellTexte {
     override val keineVerbindung = "No connection."
     override fun spiegelAntwortetNicht(status: Int) =
         "The network did not respond as expected ($status)."
+    override val verlaufFolgt =
+        "The mirror is not responding right now. Balance and pending payments " +
+            "come straight from the node; the history follows once the mirror responds again."
 
     override val keineWalletHier = "There is no wallet on this device."
     override val walletEntfernt = "The wallet has been removed from this device."

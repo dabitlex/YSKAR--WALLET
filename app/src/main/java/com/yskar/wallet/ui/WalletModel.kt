@@ -779,7 +779,13 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
                     // Inzwischen gesperrt: Hinter der Sperre wird nichts abgelegt.
                     // Nach dem Entsperren wird ohnehin neu geladen.
                     if (it.ansicht is Ansicht.Sperre) return@setze it.copy(laedtKonto = false)
-                    val bestand = Verlaufslader.erneuert(it.bestand, k.verlauf, k.verlaufWeiter)
+                    // Kam das Konto vom Knoten ohne Verlauf (Spiegel.konto),
+                    // bleibt der Verlauf, der schon da ist. Ist noch keiner
+                    // da, beginnt der Spiegel spaeter von oben.
+                    val bestand = when {
+                        k.verlaufBekannt -> Verlaufslader.erneuert(it.bestand, k.verlauf, k.verlaufWeiter)
+                        else -> it.bestand ?: Verlaufsbestand(emptyList(), Spiegel.VON_OBEN)
+                    }
                     zahlungAusMitteilungZeigen(it.copy(
                         konto = k,
                         marktStand = m ?: it.marktStand,
@@ -789,7 +795,7 @@ class WalletModel(app: Application) : AndroidViewModel(app) {
                         weitereEintraege = bestand.eintraege,
                         letzterZeiger = bestand.weiter,
                         laedtKonto = false,
-                        netzMeldung = null,
+                        netzMeldung = if (k.verlaufBekannt) null else t.modell.verlaufFolgt,
                         bekanntesGuthaben = k.guthaben,
                         bekanntSeit = jetzt,
                     ))

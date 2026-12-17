@@ -41,7 +41,7 @@ object KnotenDe : KnotenTexte {
     override val fehlerAndereKette = "Der Knoten folgt nicht dem YSKAR-Mainnet: Block 13.700 stimmt nicht mit dem Anker der Wallet überein."
     override val fussnote =
         "Ohne https erlaubt die Wallet nur private Adressen im Heimnetz oder VPN. Ob der Knoten die Wahrheit sagt, prüft sie in jedem Fall selbst. " +
-            "Guthaben und Verlauf liest sie weiter vom Spiegel."
+            "Guthaben und Verlauf liest sie weiter vom Spiegel; antwortet der nicht, vom Knoten."
 }
 
 object KnotenEn : KnotenTexte {
@@ -63,5 +63,5 @@ object KnotenEn : KnotenTexte {
     override val fehlerAndereKette = "The node doesn't follow YSKAR mainnet: block 13,700 doesn't match the wallet's anchor."
     override val fussnote =
         "Without https the wallet only allows private addresses on your home network or VPN. Either way it verifies itself whether the node tells the truth. " +
-            "Balance and history are still read from the mirror."
+            "Balance and history are still read from the mirror, or from the node if the mirror does not respond."
 }
