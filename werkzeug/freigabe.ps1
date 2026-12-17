@@ -42,7 +42,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$JdkRoot = 'C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot'
+# Erstes JDK, das es auf diesem Rechner gibt: das fruehere Adoptium-JDK oder
+# das von Android Studio mitgebrachte (jbr).
+$JdkRoot = @(
+    'C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot',
+    'C:\Program Files\Android\Android Studio\jbr'
+) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'bin\java.exe') } | Select-Object -First 1
+if (-not $JdkRoot) { throw 'Kein JDK gefunden (Adoptium 21 oder Android Studio jbr).' }
 
 # WO DAS SDK WIRKLICH LIEGT. Auf diesem Rechner hat es ein verpacktes
 # Programm eingerichtet (eine MSIX-App). Was ein solches Programm unter
